@@ -1,4 +1,3 @@
-use tokio::io::AsyncBufReadExt;
 use axum::{extract::State, routing::post, Json, Router};
 use obfstr::obfstr as s;
 use serde::{Deserialize, Serialize};
@@ -7,6 +6,7 @@ use std::collections::HashMap;
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncBufReadExt;
 use tokio::sync::{broadcast, Mutex, Notify};
 
 #[derive(Clone)]
@@ -36,8 +36,16 @@ struct PollResp {
     target: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct CmdReq {
+    id: String,
+    op: String,
+    cmd: Option<String>,
+    target: Option<String>,
+}
+
 async fn poll(State(app): State<App>, Json(req): Json<PollReq>) -> Json<PollResp> {
-    if req.token != s!("TOKEN") {
+    if req.token != s!("a8f3k2m9x7q1TESTTOKEN") {
         return Json(PollResp { op: s!("NONE").into(), cmd: None, target: None });
     }
     let id = format!("{}|{}", req.host, req.os);
@@ -46,10 +54,14 @@ async fn poll(State(app): State<App>, Json(req): Json<PollReq>) -> Json<PollResp
     }
     let notify = {
         let mut g = app.hosts.lock().await;
+        let is_new = !g.contains_key(&id);
         let e = g.entry(id.clone()).or_insert_with(|| {
             let (tx, _) = broadcast::channel::<Value>(32);
             HostEntry { tx, notify: Arc::new(Notify::new()) }
         });
+        if is_new {
+            println!("[{}] registered", id);
+        }
         e.notify.clone()
     };
     let mut rx = {
@@ -64,6 +76,18 @@ async fn poll(State(app): State<App>, Json(req): Json<PollReq>) -> Json<PollResp
             target: m.get("target").and_then(|v| v.as_str()).map(|x| x.to_string()),
         }),
         _ => Json(PollResp { op: s!("NONE").into(), cmd: None, target: None }),
+    }
+}
+
+async fn cmd(State(app): State<App>, Json(req): Json<CmdReq>) -> Json<Value> {
+    let g = app.hosts.lock().await;
+    if let Some(e) = g.get(&req.id) {
+        let v = serde_json::json!({"op": req.op, "cmd": req.cmd, "target": req.target});
+        let _ = e.tx.send(v);
+        e.notify.notify_waiters();
+        Json(serde_json::json!({"ok": true}))
+    } else {
+        Json(serde_json::json!({"ok": false, "err": "no such host"}))
     }
 }
 
@@ -86,7 +110,10 @@ async fn main() -> std::io::Result<()> {
             }
         }
     });
-    let router = Router::new().route("/api/v1/poll", post(poll)).with_state(app);
+    let router = Router::new()
+        .route("/api/v1/poll", post(poll))
+        .route("/api/v1/cmd", post(cmd))
+        .with_state(app);
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "8080".into()).parse().unwrap_or(8080);
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     axum::serve(listener, router).await?;
