@@ -1,4 +1,4 @@
-use axum::{extract::State, routing::post, Json, Router};
+use axum::{extract::{Query, State}, routing::{get, post}, Json, Router};
 use obfstr::obfstr as s;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, Mutex, Notify};
 #[derive(Clone)]
 struct App {
     hosts: Arc<Mutex<HashMap<String, HostEntry>>>,
+    last_result: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 struct HostEntry {
@@ -44,6 +45,11 @@ struct CmdReq {
     target: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ResultQuery {
+    id: String,
+}
+
 async fn poll(State(app): State<App>, Json(req): Json<PollReq>) -> Json<PollResp> {
     if req.token != s!("a8f3k2m9x7q1TESTTOKEN") {
         return Json(PollResp { op: s!("NONE").into(), cmd: None, target: None });
@@ -51,6 +57,7 @@ async fn poll(State(app): State<App>, Json(req): Json<PollReq>) -> Json<PollResp
     let id = format!("{}|{}", req.host, req.os);
     if let Some(r) = &req.result {
         println!("[{}] {}", id, r);
+        app.last_result.lock().await.insert(id.clone(), r.clone());
     }
     let notify = {
         let mut g = app.hosts.lock().await;
@@ -91,9 +98,20 @@ async fn cmd(State(app): State<App>, Json(req): Json<CmdReq>) -> Json<Value> {
     }
 }
 
+async fn result(State(app): State<App>, Query(q): Query<ResultQuery>) -> Json<Value> {
+    let g = app.last_result.lock().await;
+    match g.get(&q.id) {
+        Some(v) => Json(serde_json::json!({"ok": true, "result": v})),
+        None => Json(serde_json::json!({"ok": false, "err": "no result yet"})),
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = App { hosts: Arc::new(Mutex::new(HashMap::new())) };
+    let app = App {
+        hosts: Arc::new(Mutex::new(HashMap::new())),
+        last_result: Arc::new(Mutex::new(HashMap::new())),
+    };
     let app2 = app.clone();
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
@@ -113,6 +131,7 @@ async fn main() -> std::io::Result<()> {
     let router = Router::new()
         .route("/api/v1/poll", post(poll))
         .route("/api/v1/cmd", post(cmd))
+        .route("/api/v1/result", get(result))
         .with_state(app);
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "8080".into()).parse().unwrap_or(8080);
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
