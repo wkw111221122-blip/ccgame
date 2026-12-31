@@ -35,6 +35,10 @@ struct PollResp {
     cmd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +47,8 @@ struct CmdReq {
     op: String,
     cmd: Option<String>,
     target: Option<String>,
+    data: Option<String>,
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +58,7 @@ struct ResultQuery {
 
 async fn poll(State(app): State<App>, Json(req): Json<PollReq>) -> Json<PollResp> {
     if req.token != s!("a8f3k2m9x7q1TESTTOKEN") {
-        return Json(PollResp { op: s!("NONE").into(), cmd: None, target: None });
+        return Json(PollResp { op: s!("NONE").into(), cmd: None, target: None, data: None, path: None });
     }
     let id = format!("{}|{}", req.host, req.os);
     if let Some(r) = &req.result {
@@ -81,15 +87,21 @@ async fn poll(State(app): State<App>, Json(req): Json<PollReq>) -> Json<PollResp
             op: m.get("op").and_then(|v| v.as_str()).unwrap_or("NONE").to_string(),
             cmd: m.get("cmd").and_then(|v| v.as_str()).map(|x| x.to_string()),
             target: m.get("target").and_then(|v| v.as_str()).map(|x| x.to_string()),
+            data: m.get("data").and_then(|v| v.as_str()).map(|x| x.to_string()),
+            path: m.get("path").and_then(|v| v.as_str()).map(|x| x.to_string()),
         }),
-        _ => Json(PollResp { op: s!("NONE").into(), cmd: None, target: None }),
+        _ => Json(PollResp { op: s!("NONE").into(), cmd: None, target: None, data: None, path: None }),
     }
 }
 
 async fn cmd(State(app): State<App>, Json(req): Json<CmdReq>) -> Json<Value> {
+    println!("[cmd] id={} op={} cmd={:?} path={:?}", req.id, req.op, req.cmd, req.path);
     let g = app.hosts.lock().await;
     if let Some(e) = g.get(&req.id) {
-        let v = serde_json::json!({"op": req.op, "cmd": req.cmd, "target": req.target});
+        let v = serde_json::json!({
+            "op": req.op, "cmd": req.cmd, "target": req.target,
+            "data": req.data, "path": req.path
+        });
         let _ = e.tx.send(v);
         e.notify.notify_waiters();
         Json(serde_json::json!({"ok": true}))
